@@ -42,6 +42,10 @@
     "ReverseProxy": {
       "type": "object",
       "description": "YARP reverse proxy configuration. See https://microsoft.github.io/reverse-proxy/articles/config-files.html"
+    },
+    "Kestrel": {
+      "type": "object",
+      "description": "Kestrel server options, such as Limits. See https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/options"
     }
   },
   "additionalProperties": true

@@ -103,6 +103,23 @@ OTLP export uses standard `OTEL_*` environment variables. This section covers YA
 { "Telemetry": { "UnsafeAcceptAnyCertificate": true } }
 ```
 
+### `Kestrel`
+
+Kestrel server options, bound to `KestrelServerOptions`. Use it to change server limits, such as the largest request body or the slowest rate a request body may arrive at:
+
+```json
+{
+  "Kestrel": {
+    "Limits": {
+      "MaxRequestBodySize": 30000000,
+      "MinRequestBodyDataRate": { "BytesPerSecond": 100, "GracePeriod": "00:01:00" }
+    }
+  }
+}
+```
+
+As environment variables: `Kestrel__Limits__MinRequestBodyDataRate__GracePeriod=00:01:00`. See the [Kestrel options docs](https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/options) for the full list.
+
 ## Logging
 
 By default, the console shows a clean startup banner and warnings/errors only — no per-request noise. Framework logs (DataProtection, Hosting.Lifetime, etc.) are suppressed on console but still flow to other providers (OTEL).
