@@ -57,6 +57,7 @@ var config = YarpAppConfigBinder.Bind(builder.Configuration);
 
 // Services
 builder.AddServiceDefaults(config);
+builder.AddKestrelConfiguration();
 builder.AddReverseProxy();
 
 var app = builder.Build();
