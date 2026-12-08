@@ -56,6 +56,10 @@ app.Run(async context =>
     await forwarder.SendAsync(context, clusterUrl, httpClient, ForwarderRequestConfig.Empty, transformer);
 });
 
+// Do not remove: crank benchmark jobs (aspnet/Benchmarks) wait for this exact text ("readyStateText")
+// to know the server is listening before starting the load. Without it the benchmarks time out.
+app.Lifetime.ApplicationStarted.Register(() => Console.WriteLine("Application started."));
+
 app.Run();
 
 string GetClusterUrl()
