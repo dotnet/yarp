@@ -13,6 +13,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
@@ -138,7 +139,8 @@ public class ResourceInformerTests
         return AssertWatchIsRestartedAsync(
             CreateHttpOperationException(
                 HttpStatusCode.ServiceUnavailable,
-                """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"apiserver is shutting down","reason":"ServiceUnavailable","code":503}"""),
+                """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"apiserver is shutting down","reason":"ServiceUnavailable","code":503}""",
+                retryAfter: TimeSpan.FromSeconds(1)),
             failAfterFirstEvent: true);
     }
 
@@ -148,12 +150,46 @@ public class ResourceInformerTests
         return AssertWatchIsRestartedAsync(
             CreateHttpOperationException(
                 HttpStatusCode.TooManyRequests,
-                """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"Too many requests, please try again later.","reason":"TooManyRequests","code":429}"""),
+                """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"Too many requests, please try again later.","reason":"TooManyRequests","code":429}""",
+                retryAfter: TimeSpan.FromSeconds(1)),
             failAfterFirstEvent: true);
     }
 
     [Fact]
-    public async Task ApplicationIsStoppedWhenWatchIsForbidden()
+    public Task ApplicationIsStoppedWhenServiceUnavailableHasNoRetryAfter()
+    {
+        return AssertApplicationIsStoppedAsync(
+            CreateHttpOperationException(
+                HttpStatusCode.ServiceUnavailable,
+                """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"the server is currently unable to handle the request","reason":"ServiceUnavailable","code":503}""",
+                retryAfter: null));
+    }
+
+    [Fact]
+    public Task ApplicationIsStoppedWhenWatchIsForbidden()
+    {
+        return AssertApplicationIsStoppedAsync(
+            CreateHttpOperationException(
+                HttpStatusCode.Forbidden,
+                """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"pods is forbidden","reason":"Forbidden","code":403}""",
+                retryAfter: null));
+    }
+
+    private static HttpOperationException CreateHttpOperationException(HttpStatusCode statusCode, string content, TimeSpan? retryAfter)
+    {
+        using var response = new HttpResponseMessage(statusCode);
+        if (retryAfter is not null)
+        {
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(retryAfter.Value);
+        }
+
+        return new HttpOperationException($"Operation returned an invalid status code '{statusCode}', response body {content}")
+        {
+            Response = new HttpResponseMessageWrapper(response, content),
+        };
+    }
+
+    private static async Task AssertApplicationIsStoppedAsync(HttpOperationException watchFailure)
     {
         using var cancellation = new CancellationTokenSource(Debugger.IsAttached ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(5));
         using var stopping = new CancellationTokenSource();
@@ -163,10 +199,7 @@ public class ResourceInformerTests
         hostApplicationLifetime.SetupGet(lifetime => lifetime.ApplicationStopping).Returns(stopping.Token);
         hostApplicationLifetime.Setup(lifetime => lifetime.StopApplication()).Callback(() => stopApplicationCalled.TrySetResult());
 
-        var forbidden = CreateHttpOperationException(
-            HttpStatusCode.Forbidden,
-            """{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Failure","message":"pods is forbidden","reason":"Forbidden","code":403}""");
-        using var informer = new FlakyWatchResourceInformer(hostApplicationLifetime.Object, forbidden, failAfterFirstEvent: true);
+        using var informer = new FlakyWatchResourceInformer(hostApplicationLifetime.Object, watchFailure, failAfterFirstEvent: true);
 
         informer.StartWatching();
         await informer.StartAsync(cancellation.Token);
@@ -177,17 +210,7 @@ public class ResourceInformerTests
 
         stopping.Cancel();
         var error = await Assert.ThrowsAsync<HttpOperationException>(() => informer.StopAsync(cancellation.Token));
-        Assert.Same(forbidden, error);
-    }
-
-    private static HttpOperationException CreateHttpOperationException(HttpStatusCode statusCode, string content)
-    {
-        using var response = new HttpResponseMessage(statusCode);
-
-        return new HttpOperationException($"Operation returned an invalid status code '{statusCode}', response body {content}")
-        {
-            Response = new HttpResponseMessageWrapper(response, content),
-        };
+        Assert.Same(watchFailure, error);
     }
 
     private static async Task AssertWatchIsRestartedAsync(Exception firstWatchFailure, bool failAfterFirstEvent)
