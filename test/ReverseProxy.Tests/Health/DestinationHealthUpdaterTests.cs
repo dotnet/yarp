@@ -2,8 +2,10 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Moq;
@@ -40,6 +42,146 @@ public class DestinationHealthUpdaterTests
         Assert.Equal(DestinationHealth.Unknown, destination.Health.Passive);
         Assert.Single(cluster.DestinationsState.AvailableDestinations);
         Assert.Same(destination, cluster.DestinationsState.AvailableDestinations[0]);
+        timeProvider.AssertTimerDisposed(0);
+    }
+
+    [Fact]
+    public async Task SetPassiveAsync_DestinationReMarkedUnhealthy_ReschedulesReactivation()
+    {
+        var destination = new DestinationState("destination0");
+        destination.Health.Active = DestinationHealth.Healthy;
+        destination.Health.Passive = DestinationHealth.Healthy;
+        var cluster = CreateCluster(passive: true, active: false, destination);
+        var timeProvider = new TestTimeProvider();
+        var updater = new DestinationHealthUpdater(timeProvider, GetClusterUpdater(), new Mock<ILogger<DestinationHealthUpdater>>().Object);
+
+        await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(2));
+        await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Healthy, TimeSpan.FromSeconds(2));
+        timeProvider.AssertTimerDisposed(0);
+        await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, timeProvider.TimerCount);
+        timeProvider.AssertTimerDisposed(0);
+        timeProvider.VerifyTimer(1, TimeSpan.FromSeconds(5));
+
+        timeProvider.FireTimer(0);
+        Assert.Equal(DestinationHealth.Unhealthy, destination.Health.Passive);
+
+        timeProvider.FireTimer(1);
+        GC.KeepAlive(updater);
+
+        Assert.Equal(DestinationHealth.Unknown, destination.Health.Passive);
+        Assert.Single(cluster.DestinationsState.AvailableDestinations);
+        timeProvider.AssertTimerDisposed(1);
+    }
+
+    [Fact]
+    public async Task SetPassiveAsync_ConcurrentTransitions_KeepReactivationInSyncWithHealthState()
+    {
+        var destination = new DestinationState("destination0");
+        destination.Health.Active = DestinationHealth.Healthy;
+        destination.Health.Passive = DestinationHealth.Healthy;
+        var cluster = CreateCluster(passive: true, active: false, destination);
+        var timeProvider = new TestTimeProvider();
+        var updater = new DestinationHealthUpdater(timeProvider, GetClusterUpdater(), new Mock<ILogger<DestinationHealthUpdater>>().Object);
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var transitions = Enumerable.Range(0, 32).Select(i => Task.Run(async () =>
+        {
+            await start.Task;
+            var health = i % 2 == 0 ? DestinationHealth.Unhealthy : DestinationHealth.Healthy;
+            await updater.SetPassiveAsync(cluster, destination, health, TimeSpan.FromSeconds(i + 1));
+        })).ToArray();
+
+        start.SetResult(true);
+        await Task.WhenAll(transitions);
+
+        Assert.NotEqual(0, timeProvider.TimerCount);
+        var lastTimer = timeProvider.TimerCount - 1;
+        for (var i = 0; i < lastTimer; i++)
+        {
+            timeProvider.AssertTimerDisposed(i);
+        }
+
+        if (destination.Health.Passive == DestinationHealth.Unhealthy)
+        {
+            timeProvider.FireTimer(lastTimer);
+            GC.KeepAlive(updater);
+            Assert.Equal(DestinationHealth.Unknown, destination.Health.Passive);
+        }
+        else
+        {
+            Assert.Equal(DestinationHealth.Healthy, destination.Health.Passive);
+        }
+
+        timeProvider.AssertTimerDisposed(lastTimer);
+    }
+
+    [Fact]
+    public async Task SetPassiveAsync_ExpiredReactivation_DoesNotResetLaterUnhealthyState()
+    {
+        var destination = new DestinationState("destination0");
+        destination.Health.Active = DestinationHealth.Healthy;
+        destination.Health.Passive = DestinationHealth.Healthy;
+        var cluster = CreateCluster(passive: true, active: false, destination);
+        var timeProvider = new BlockingTimerTimeProvider();
+        var updater = new DestinationHealthUpdater(timeProvider, GetClusterUpdater(), new Mock<ILogger<DestinationHealthUpdater>>().Object);
+
+        await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(2));
+
+        var firing = Task.Run(() => timeProvider.FireTimer(0));
+        try
+        {
+            await timeProvider.DisposeStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Healthy, TimeSpan.FromSeconds(2));
+            await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            timeProvider.ReleaseDispose();
+        }
+
+        await firing;
+
+        Assert.Equal(DestinationHealth.Unhealthy, destination.Health.Passive);
+        timeProvider.FireTimer(1);
+        GC.KeepAlive(updater);
+        Assert.Equal(DestinationHealth.Unknown, destination.Health.Passive);
+        timeProvider.AssertTimerDisposed(1);
+    }
+
+    [Fact]
+    public async Task SetPassiveAsync_ReactivationAfterDestinationRemoval_DoesNotRestoreDestination()
+    {
+        var destination = new DestinationState("destination0");
+        destination.Health.Active = DestinationHealth.Healthy;
+        destination.Health.Passive = DestinationHealth.Healthy;
+        var cluster = CreateCluster(passive: true, active: false, destination);
+        var timeProvider = new TestTimeProvider();
+        var updater = new DestinationHealthUpdater(timeProvider, GetClusterUpdater(), new Mock<ILogger<DestinationHealthUpdater>>().Object);
+
+        await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(2));
+        Assert.True(cluster.Destinations.TryRemove(destination.DestinationId, out _));
+
+        timeProvider.FireTimer(0);
+        GC.KeepAlive(updater);
+
+        Assert.Empty(cluster.DestinationsState.AvailableDestinations);
+        timeProvider.AssertTimerDisposed(0);
+    }
+
+    [Fact]
+    public async Task Dispose_PendingReactivation_DisposesTimer()
+    {
+        var destination = new DestinationState("destination0");
+        destination.Health.Active = DestinationHealth.Healthy;
+        destination.Health.Passive = DestinationHealth.Healthy;
+        var cluster = CreateCluster(passive: true, active: false, destination);
+        var timeProvider = new TestTimeProvider();
+        var updater = new DestinationHealthUpdater(timeProvider, GetClusterUpdater(), new Mock<ILogger<DestinationHealthUpdater>>().Object);
+
+        await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(2));
+        updater.Dispose();
+
         timeProvider.AssertTimerDisposed(0);
     }
 
@@ -161,5 +303,64 @@ public class DestinationHealthUpdaterTests
             c.DestinationsState = new ClusterDestinationsState(c.DestinationsState.AllDestinations, availableDestinations);
         });
         return result.Object;
+    }
+
+    private sealed class BlockingTimerTimeProvider : TimeProvider
+    {
+        private readonly List<BlockingTimer> _timers = new();
+
+        public Task DisposeStarted => _timers[0].DisposeStarted.Task;
+
+        public void AssertTimerDisposed(int index) => Assert.True(_timers[index].IsDisposed);
+
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new BlockingTimer(callback, state, blockDisposal: _timers.Count == 0);
+            _timers.Add(timer);
+            return timer;
+        }
+
+        public void FireTimer(int index) => _timers[index].Fire();
+
+        public void ReleaseDispose() => _timers[0].ReleaseDispose.TrySetResult(true);
+
+        private sealed class BlockingTimer : ITimer
+        {
+            private readonly TimerCallback _callback;
+            private readonly object _state;
+            private readonly bool _blockDisposal;
+
+            public BlockingTimer(TimerCallback callback, object state, bool blockDisposal)
+            {
+                _callback = callback;
+                _state = state;
+                _blockDisposal = blockDisposal;
+            }
+
+            public TaskCompletionSource<bool> DisposeStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource<bool> ReleaseDispose { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            public bool IsDisposed { get; private set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => true;
+
+            public void Fire() => _callback(_state);
+
+            public void Dispose()
+            {
+                if (_blockDisposal)
+                {
+                    DisposeStarted.TrySetResult(true);
+                    ReleaseDispose.Task.GetAwaiter().GetResult();
+                }
+
+                IsDisposed = true;
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return default;
+            }
+        }
     }
 }
