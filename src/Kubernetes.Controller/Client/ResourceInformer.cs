@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -155,7 +156,10 @@ public abstract class ResourceInformer<TResource, TListResource> : BackgroundHos
 
                     await WatchAsync(cancellationToken).ConfigureAwait(true);
                 }
-                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                // The API server answers 429 when throttling and 503 while an instance shuts down,
+                // expecting the client to retry, so these are handled like a dropped connection.
+                catch (Exception ex) when (ex is IOException or HttpRequestException
+                    or HttpOperationException { Response.StatusCode: HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError })
                 {
                     Logger.LogDebug(
                         EventId(EventType.ReceivedError),
