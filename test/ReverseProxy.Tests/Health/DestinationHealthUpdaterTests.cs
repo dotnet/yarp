@@ -157,14 +157,17 @@ public class DestinationHealthUpdaterTests
         destination.Health.Passive = DestinationHealth.Healthy;
         var cluster = CreateCluster(passive: true, active: false, destination);
         var timeProvider = new TestTimeProvider();
-        var updater = new DestinationHealthUpdater(timeProvider, GetClusterUpdater(), new Mock<ILogger<DestinationHealthUpdater>>().Object);
+        var clusterUpdater = new ClusterDestinationsUpdater(new[] { new HealthyOrPanicDestinationsPolicy() });
+        var updater = new DestinationHealthUpdater(timeProvider, clusterUpdater, new Mock<ILogger<DestinationHealthUpdater>>().Object);
 
         await updater.SetPassiveAsync(cluster, destination, DestinationHealth.Unhealthy, TimeSpan.FromSeconds(2));
         Assert.True(cluster.Destinations.TryRemove(destination.DestinationId, out _));
+        clusterUpdater.UpdateAllDestinations(cluster);
 
         timeProvider.FireTimer(0);
         GC.KeepAlive(updater);
 
+        Assert.Empty(cluster.DestinationsState.AllDestinations);
         Assert.Empty(cluster.DestinationsState.AvailableDestinations);
         timeProvider.AssertTimerDisposed(0);
     }
