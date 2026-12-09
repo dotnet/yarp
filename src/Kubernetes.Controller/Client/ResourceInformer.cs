@@ -11,6 +11,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
@@ -155,7 +156,7 @@ public abstract class ResourceInformer<TResource, TListResource> : BackgroundHos
 
                     await WatchAsync(cancellationToken).ConfigureAwait(true);
                 }
-                catch (Exception ex) when (ex is IOException or HttpRequestException)
+                catch (Exception ex) when (ex is IOException or HttpRequestException || IsRetryAfterResponse(ex))
                 {
                     Logger.LogDebug(
                         EventId(EventType.ReceivedError),
@@ -201,6 +202,12 @@ public abstract class ResourceInformer<TResource, TListResource> : BackgroundHos
     protected abstract IAsyncEnumerable<(WatchEventType, TResource)> WatchResourceListAsync(string resourceVersion = null, ResourceSelector<TResource> resourceSelector = null, Action<Exception> onError = null);
 
     private static EventId EventId(EventType eventType) => new EventId((int)eventType, eventType.ToString());
+
+    // The API server asks the client to retry with a 429 or 5xx response carrying Retry-After,
+    // for example while throttling or while an instance shuts down. client-go retries the same responses.
+    private static bool IsRetryAfterResponse(Exception exception) =>
+        exception is HttpOperationException { Response: { StatusCode: HttpStatusCode.TooManyRequests or >= HttpStatusCode.InternalServerError } response }
+        && response.Headers.ContainsKey("Retry-After");
 
     private async Task ListAsync(CancellationToken cancellationToken)
     {
