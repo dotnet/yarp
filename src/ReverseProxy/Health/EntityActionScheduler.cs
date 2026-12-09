@@ -223,8 +223,13 @@ internal sealed class EntityActionScheduler<T> : IDisposable where T : notnull
 
             var pair = new KeyValuePair<T, SchedulerEntry>(entry._entity, entry);
 
-            if (scheduler._runOnce && scheduler._entries.TryRemove(pair))
+            if (scheduler._runOnce)
             {
+                if (!scheduler._entries.TryRemove(pair))
+                {
+                    return;
+                }
+
                 entry.Dispose();
             }
 

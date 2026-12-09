@@ -3,6 +3,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
@@ -12,7 +13,8 @@ namespace Yarp.ReverseProxy.Health;
 
 internal sealed class DestinationHealthUpdater : IDestinationHealthUpdater, IDisposable
 {
-    private readonly EntityActionScheduler<(ClusterState Cluster, DestinationState Destination)> _scheduler;
+    private readonly ConditionalWeakTable<DestinationState, PassiveReactivationState> _reactivationStates = new();
+    private readonly EntityActionScheduler<DestinationReactivation> _scheduler;
     private readonly IClusterDestinationsUpdater _clusterUpdater;
     private readonly ILogger<DestinationHealthUpdater> _logger;
 
@@ -24,7 +26,7 @@ internal sealed class DestinationHealthUpdater : IDestinationHealthUpdater, IDis
         ArgumentNullException.ThrowIfNull(clusterDestinationsUpdater);
         ArgumentNullException.ThrowIfNull(logger);
 
-        _scheduler = new EntityActionScheduler<(ClusterState Cluster, DestinationState Destination)>(d => Reactivate(d.Cluster, d.Destination), autoStart: true, runOnce: true, timeProvider);
+        _scheduler = new EntityActionScheduler<DestinationReactivation>(Reactivate, autoStart: true, runOnce: true, timeProvider);
         _clusterUpdater = clusterDestinationsUpdater;
         _logger = logger;
     }
@@ -67,13 +69,19 @@ internal sealed class DestinationHealthUpdater : IDestinationHealthUpdater, IDis
     internal Task SetPassiveAsync(ClusterState cluster, DestinationState destination, DestinationHealth newHealth, TimeSpan reactivationPeriod)
     {
         var healthState = destination.Health;
-        if (newHealth != healthState.Passive)
+        var reactivationState = _reactivationStates.GetValue(destination, static _ => new PassiveReactivationState());
+        lock (reactivationState)
         {
+            if (newHealth == healthState.Passive)
+            {
+                return Task.CompletedTask;
+            }
+
             healthState.Passive = newHealth;
-            ScheduleReactivation(cluster, destination, newHealth, reactivationPeriod);
-            return Task.Factory.StartNew(c => UpdateDestinations(c!), cluster, CancellationToken.None, TaskCreationOptions.RunContinuationsAsynchronously, TaskScheduler.Default);
+            ScheduleReactivation(cluster, destination, reactivationState, ++reactivationState.Generation, newHealth, reactivationPeriod);
         }
-        return Task.CompletedTask;
+
+        return Task.Factory.StartNew(c => UpdateDestinations(c!), cluster, CancellationToken.None, TaskCreationOptions.RunContinuationsAsynchronously, TaskScheduler.Default);
     }
 
     private void UpdateDestinations(object cluster)
@@ -81,12 +89,17 @@ internal sealed class DestinationHealthUpdater : IDestinationHealthUpdater, IDis
         _clusterUpdater.UpdateAvailableDestinations((ClusterState)cluster);
     }
 
-    private void ScheduleReactivation(ClusterState cluster, DestinationState destination, DestinationHealth newHealth, TimeSpan reactivationPeriod)
+    private void ScheduleReactivation(ClusterState cluster, DestinationState destination, PassiveReactivationState reactivationState, long generation, DestinationHealth newHealth, TimeSpan reactivationPeriod)
     {
+        var reactivation = new DestinationReactivation(cluster, destination, reactivationState, generation);
         if (newHealth == DestinationHealth.Unhealthy)
         {
-            _scheduler.ScheduleEntity((cluster, destination), reactivationPeriod);
+            _scheduler.ScheduleEntity(reactivation, reactivationPeriod);
             Log.UnhealthyDestinationIsScheduledForReactivation(_logger, destination.DestinationId, reactivationPeriod);
+        }
+        else
+        {
+            _scheduler.UnscheduleEntity(reactivation);
         }
     }
 
@@ -95,17 +108,56 @@ internal sealed class DestinationHealthUpdater : IDestinationHealthUpdater, IDis
         _scheduler.Dispose();
     }
 
-    private Task Reactivate(ClusterState cluster, DestinationState destination)
+    private Task Reactivate(DestinationReactivation reactivation)
     {
-        var healthState = destination.Health;
-        if (healthState.Passive == DestinationHealth.Unhealthy)
+        var reactivated = false;
+        lock (reactivation.State)
         {
-            healthState.Passive = DestinationHealth.Unknown;
-            Log.PassiveDestinationHealthResetToUnknownState(_logger, destination.DestinationId);
-            _clusterUpdater.UpdateAvailableDestinations(cluster);
+            var healthState = reactivation.Destination.Health;
+            if (reactivation.State.Generation == reactivation.Generation && healthState.Passive == DestinationHealth.Unhealthy)
+            {
+                healthState.Passive = DestinationHealth.Unknown;
+                reactivation.State.Generation++;
+                reactivated = true;
+            }
+        }
+
+        if (reactivated)
+        {
+            Log.PassiveDestinationHealthResetToUnknownState(_logger, reactivation.Destination.DestinationId);
+            _clusterUpdater.UpdateAvailableDestinations(reactivation.Cluster);
         }
 
         return Task.CompletedTask;
+    }
+
+    private sealed class PassiveReactivationState
+    {
+        public long Generation;
+    }
+
+    private sealed class DestinationReactivation : IEquatable<DestinationReactivation>
+    {
+        public DestinationReactivation(ClusterState cluster, DestinationState destination, PassiveReactivationState state, long generation)
+        {
+            Cluster = cluster;
+            Destination = destination;
+            State = state;
+            Generation = generation;
+        }
+
+        public ClusterState Cluster { get; }
+        public DestinationState Destination { get; }
+        public PassiveReactivationState State { get; }
+        public long Generation { get; }
+
+        // Generation is a callback validity token, not part of the scheduled destination identity.
+        public bool Equals(DestinationReactivation? other) =>
+            other is not null && ReferenceEquals(Cluster, other.Cluster) && ReferenceEquals(Destination, other.Destination);
+
+        public override bool Equals(object? obj) => Equals(obj as DestinationReactivation);
+
+        public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Cluster), RuntimeHelpers.GetHashCode(Destination));
     }
 
     private static class Log
