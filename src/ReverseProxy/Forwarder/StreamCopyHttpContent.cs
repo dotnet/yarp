@@ -135,7 +135,9 @@ internal sealed class StreamCopyHttpContent : HttpContent
     {
         if (Interlocked.Exchange(ref _started, 1) == 1)
         {
-            throw new InvalidOperationException("Stream was already consumed.");
+            throw new InvalidOperationException(
+                "An attempt was made to read the request body more than once. This can happen when HttpClient retries a request. " +
+                "YARP streams the request body without buffering it and cannot replay it.");
         }
 
         // The cancellationToken that is passed to this method is:
