@@ -135,7 +135,10 @@ internal sealed class StreamCopyHttpContent : HttpContent
     {
         if (Interlocked.Exchange(ref _started, 1) == 1)
         {
-            throw new InvalidOperationException("Stream was already consumed.");
+            throw new InvalidOperationException(
+                "The request body could not be sent again. HttpClient retries a request when the destination signals that it did not process it " +
+                "(for example with an HTTP/2 GOAWAY or REFUSED_STREAM), but YARP streams the request body without buffering it and cannot resend it. " +
+                "This is generally harmless: the client that sent the request to the proxy can safely retry it.");
         }
 
         // The cancellationToken that is passed to this method is:

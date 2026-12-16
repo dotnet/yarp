@@ -48,6 +48,19 @@ public class StreamCopyHttpContentTests
         Assert.Equal(sourceBytes, destination.ToArray());
     }
 
+    [Fact]
+    public async Task CopyToAsync_SecondCopyExplainsWhyReplayFails()
+    {
+        using var sut = CreateContent();
+        await sut.CopyToWithCancellationAsync(Stream.Null);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => sut.CopyToWithCancellationAsync(Stream.Null));
+
+        Assert.Contains("did not process it", exception.Message);
+        Assert.Contains("without buffering", exception.Message);
+        Assert.Contains("can safely retry it", exception.Message);
+    }
+
     [Theory]
     [InlineData(false)] // we expect to always flush at least once to trigger sending request headers
     [InlineData(true)]
