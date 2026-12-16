@@ -3,17 +3,17 @@
   <ProductDependencies>
   </ProductDependencies>
   <ToolsetDependencies>
-    <Dependency Name="Microsoft.DotNet.Arcade.Sdk" Version="12.0.0-beta.26569.6">
+    <Dependency Name="Microsoft.DotNet.Arcade.Sdk" Version="12.0.0-beta.26612.1">
       <Uri>https://github.com/dotnet/arcade</Uri>
-      <Sha>c27ac90fa251c0460888a432a4fb41f22643a64f</Sha>
+      <Sha>8c4d6a80c76432d2ca83b5006d3142ccbe491ef3</Sha>
     </Dependency>
-    <Dependency Name="Microsoft.DotNet.Helix.Sdk" Version="12.0.0-beta.26569.6">
+    <Dependency Name="Microsoft.DotNet.Helix.Sdk" Version="12.0.0-beta.26612.1">
       <Uri>https://github.com/dotnet/arcade</Uri>
-      <Sha>c27ac90fa251c0460888a432a4fb41f22643a64f</Sha>
+      <Sha>8c4d6a80c76432d2ca83b5006d3142ccbe491ef3</Sha>
     </Dependency>
-    <Dependency Name="Microsoft.DotNet.XUnitV3Extensions" Version="12.0.0-beta.26569.6">
+    <Dependency Name="Microsoft.DotNet.XUnitV3Extensions" Version="12.0.0-beta.26612.1">
       <Uri>https://github.com/dotnet/arcade</Uri>
-      <Sha>c27ac90fa251c0460888a432a4fb41f22643a64f</Sha>
+      <Sha>8c4d6a80c76432d2ca83b5006d3142ccbe491ef3</Sha>
     </Dependency>
   </ToolsetDependencies>
 </Dependencies>
