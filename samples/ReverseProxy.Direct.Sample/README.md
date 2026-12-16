@@ -34,9 +34,9 @@ Normal proxying comprises the following steps:
 | 9 | Copy response trailer headers and finish response | Client ◄-- Proxy ◄-- Destination |
 | 10 | Wait for completion of step 2: copying request body | Client --► Proxy --► Destination |
 
-To enable control over mapping request and response fields and headers between the client and destination (steps 4 and 7 above), the HttpForwarder.ProxyAsync method takes a HttpTransformer. Your implementation can modify the request url, method, protocol version, response status code, or decide which headers are copied, modify them, or insert additional headers as required.
+To enable control over mapping request and response fields and headers between the client and destination (steps 4 and 7 above), use an overload of `IHttpForwarder.SendAsync` that accepts an `HttpTransformer`. Your implementation can modify the request url, method, protocol version, response status code, or decide which headers are copied, modify them, or insert additional headers as required.
 
-**Note:** When using the HttpForwarder class directly there are some [header transforms](https://learn.microsoft.com/aspnet/core/fundamentals/servers/yarp/transforms) included by default, such as adding ```X-Forwarded-For``` and removing the original Host header. This is the same set of transforms included by default in the YARP pipeline model (see BasicYarpSample).
+**Note:** Calling `IHttpForwarder.SendAsync` without a transformer or transform callback uses `HttpTransformer.Default`. It applies the same default [header transforms](https://learn.microsoft.com/aspnet/core/fundamentals/servers/yarp/transforms) as the YARP pipeline, such as adding `X-Forwarded-For` and removing the original `Host` header. The `/test/{**catch-all}` and `/{**catch-all}` routes in this sample pass their own callback or `HttpTransformer`, so these defaults do not apply to them.
 
 ## Files
 
