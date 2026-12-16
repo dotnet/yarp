@@ -56,9 +56,9 @@ public class StreamCopyHttpContentTests
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => sut.CopyToWithCancellationAsync(Stream.Null));
 
-        Assert.Contains("HttpClient retries", exception.Message);
+        Assert.Contains("did not process it", exception.Message);
         Assert.Contains("without buffering", exception.Message);
-        Assert.Contains("cannot replay", exception.Message);
+        Assert.Contains("can safely retry it", exception.Message);
     }
 
     [Theory]
