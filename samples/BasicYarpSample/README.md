@@ -23,7 +23,7 @@ This sample reads its configuration from the [appsettings.json](appsettings.json
 The proxy will listen to HTTP requests on port 5000, and HTTPS on port 5001. These are changeable via the URLs property in config, and can be limited to just one protocol if required.
 
 ## Files
-- [BasicYarpSample.csproj](BasicYarpSample.csproj) - A C# project file (conceptually similar to a make file) that tells it to target the .NET 8 runtime, and to reference the proxy library from [nuget](https://www.nuget.org/packages/Yarp.ReverseProxy/) (.NET's package manager).
+- [BasicYarpSample.csproj](BasicYarpSample.csproj) - A C# project file (conceptually similar to a make file) that uses the target framework set in [TFMs.props](../../TFMs.props) and references the local [Yarp.ReverseProxy.csproj](../../src/ReverseProxy/Yarp.ReverseProxy.csproj) project.
 - [Program.cs](Program.cs) - Provides the main entrypoint for .NET which uses a WebApplication to initialize the server which listens for http requests. This is also used to configure and control how http requests are handled by the server. In this sample, it does the bare minimum of:
   - Adding proxy functionality to the services collection.
   - Specifying that the proxy configuration will come from the config file (alternatively it could be specified via code).
@@ -33,16 +33,16 @@ The proxy will listen to HTTP requests on port 5000, and HTTPS on port 5001. The
 
 ## Getting started
 
+- Clone the full YARP repository or download and extract its source archive.
+- Use the .NET SDK specified in [global.json](../../global.json). Follow the repository's [build instructions](../../README.md#build) to install and activate it, and start your editor from the same shell.
+
 ### Command line
 
-- Download and install the .NET SDK (free) from https://dotnet.microsoft.com/download if not already installed. Versions are available for Windows, Linux and MacOS.
-- Clone or extract a zip of the sample files.
 - Use ```dotnet run``` either within the sample folder or passing in the path to the .csproj file to start the server.
 - File change notification is used for the appsettings.json file so changes can be made on the fly.
 
 ### Visual Studio Code
 - Download and install Visual Studio Code (free) from https://code.visualstudio.com/ - versions are available for Windows, Linux and MacOS.
-- Download and install the .NET SDK from https://dotnet.microsoft.com/download if not already installed. Versions are available for Windows, Linux and MacOS.
 - Open the folder for the sample in VS Code (File->Open Folder).
 - Press F5 to debug, or Ctrl + F5 to run the sample without debugging.
 
