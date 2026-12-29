@@ -1,15 +1,12 @@
 // Licensed to the .NET Foundation under one or more agreements.
 // The .NET Foundation licenses this file to you under the MIT license.
 
-using Polly;
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
-using Xunit.Sdk;
 using Yarp.Tests.Common;
 
 namespace Yarp.Kubernetes.Controller.Rate.Tests;
@@ -111,105 +108,104 @@ public class LimiterTests
         Assert.Equal(TimeSpan.FromMilliseconds(50), delayHalfAvailable);
     }
 
-    [Fact(Skip = "https://github.com/dotnet/yarp/issues/1357")]
+    [Fact]
     public async Task WaitAsyncCausesPauseLikeReserve()
     {
-        var limiter = new Limiter(new Limit(10), 5);
-        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var timeProvider = new TestTimeProvider(_startTime);
+        var limiter = new Limiter(new Limit(10), 5, timeProvider);
 
-        while (cancellation.IsCancellationRequested == false)
+        for (var i = 0; i < 5; i++)
         {
-            var task = limiter.WaitAsync(cancellation.Token);
-            if (!task.IsCompleted)
-            {
-                await task;
-                break;
-            }
+            Assert.True(limiter.WaitAsync(CancellationToken.None).IsCompletedSuccessfully);
         }
 
-        var delayOne = new Stopwatch();
-        delayOne.Start();
-        await limiter.WaitAsync(cancellation.Token);
-        delayOne.Stop();
+        var waitOne = limiter.WaitAsync(CancellationToken.None);
+        Assert.False(waitOne.IsCompleted);
+        timeProvider.VerifyTimer(0, TimeSpan.FromMilliseconds(100));
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+        timeProvider.FireTimer(0);
+        await waitOne;
 
-        var delayTwoMore = new Stopwatch();
-        delayTwoMore.Start();
-        await limiter.WaitAsync(2, cancellation.Token);
-        delayTwoMore.Stop();
+        var waitTwoMore = limiter.WaitAsync(2, CancellationToken.None);
+        Assert.False(waitTwoMore.IsCompleted);
+        timeProvider.VerifyTimer(1, TimeSpan.FromMilliseconds(200));
+        timeProvider.Advance(TimeSpan.FromMilliseconds(200));
+        timeProvider.FireTimer(1);
+        await waitTwoMore;
 
-        await Task.Delay(TimeSpan.FromMilliseconds(150));
+        timeProvider.Advance(TimeSpan.FromMilliseconds(150));
 
-        var delayAlreadyAvailable = new Stopwatch();
-        delayAlreadyAvailable.Start();
-        await limiter.WaitAsync(cancellation.Token);
-        delayAlreadyAvailable.Stop();
+        Assert.True(limiter.WaitAsync(CancellationToken.None).IsCompletedSuccessfully);
 
-        var delayHalfAvailable = new Stopwatch();
-        delayHalfAvailable.Start();
-        await limiter.WaitAsync(cancellation.Token);
-        delayHalfAvailable.Stop();
-
-        Assert.InRange(delayOne.Elapsed, TimeSpan.FromMilliseconds(75), TimeSpan.FromMilliseconds(125));
-        Assert.InRange(delayTwoMore.Elapsed, TimeSpan.FromMilliseconds(175), TimeSpan.FromMilliseconds(225));
-        Assert.InRange(delayAlreadyAvailable.Elapsed, TimeSpan.Zero, TimeSpan.FromMilliseconds(5));
-        Assert.InRange(delayHalfAvailable.Elapsed, TimeSpan.FromMilliseconds(25), TimeSpan.FromMilliseconds(75));
+        var waitHalfAvailable = limiter.WaitAsync(CancellationToken.None);
+        Assert.False(waitHalfAvailable.IsCompleted);
+        timeProvider.VerifyTimer(2, TimeSpan.FromMilliseconds(50));
+        timeProvider.Advance(TimeSpan.FromMilliseconds(50));
+        timeProvider.FireTimer(2);
+        await waitHalfAvailable;
     }
 
-    [Fact(Skip = "https://github.com/dotnet/yarp/issues/1357")]
+    [Fact]
     public async Task ManyWaitsStackUp()
     {
-        await Policy
-            .Handle<InRangeException>()
-            .RetryAsync(3)
-            .ExecuteAsync(async () =>
-            {
-                var limiter = new Limiter(new Limit(10), 5);
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var timeProvider = new SignalingTimeProvider(_startTime);
+        var limiter = new Limiter(new Limit(10), 1, timeProvider);
+        Assert.True(limiter.Allow());
 
-                while (cancellation.IsCancellationRequested == false)
-                {
-                    var task = limiter.WaitAsync(cancellation.Token);
-                    if (!task.IsCompleted)
-                    {
-                        await task;
-                        break;
-                    }
-                }
+        // Only the first wait gets a reservation. The other one has to try again after 100ms.
+        var waitOne = limiter.WaitAsync(CancellationToken.None);
+        var waitTwo = limiter.WaitAsync(CancellationToken.None);
+        timeProvider.VerifyTimer(0, TimeSpan.FromMilliseconds(100));
+        timeProvider.VerifyTimer(1, TimeSpan.FromMilliseconds(100));
+        await timeProvider.WaitForTimerAsync();
+        await timeProvider.WaitForTimerAsync();
 
-                var delayOne = new Stopwatch();
-                delayOne.Start();
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+        timeProvider.FireTimer(0);
+        await waitOne;
+        Assert.False(waitTwo.IsCompleted);
 
-                var delayTwo = new Stopwatch();
-                delayTwo.Start();
+        // The retry runs on a continuation, so wait until it has scheduled its next delay.
+        timeProvider.FireTimer(1);
+        await timeProvider.WaitForTimerAsync();
+        Assert.False(waitTwo.IsCompleted);
+        timeProvider.VerifyTimer(2, TimeSpan.FromMilliseconds(100));
 
-                var delayThree = new Stopwatch();
-                delayThree.Start();
+        timeProvider.Advance(TimeSpan.FromMilliseconds(100));
+        timeProvider.FireTimer(2);
+        await waitTwo;
+    }
 
-                var waits = new List<Task>
-                {
-                    limiter.WaitAsync(cancellation.Token),
-                    limiter.WaitAsync(cancellation.Token),
-                    limiter.WaitAsync(cancellation.Token),
-                };
+    [Fact]
+    public async Task WaitAsyncCanBeCanceledDuringDelay()
+    {
+        var timeProvider = new TestTimeProvider(_startTime);
+        var limiter = new Limiter(new Limit(10), 1, timeProvider);
+        Assert.True(limiter.Allow());
+        using var cancellation = new CancellationTokenSource();
 
-                var taskOne = await Task.WhenAny(waits);
-                await taskOne;
-                delayOne.Stop();
-                waits.Remove(taskOne);
+        var wait = limiter.WaitAsync(cancellation.Token);
+        Assert.False(wait.IsCompleted);
+        cancellation.Cancel();
 
-                var taskTwo = await Task.WhenAny(waits);
-                await taskTwo;
-                delayTwo.Stop();
-                waits.Remove(taskTwo);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wait);
+    }
 
-                var taskThree = await Task.WhenAny(waits);
-                await taskThree;
-                delayThree.Stop();
-                waits.Remove(taskThree);
+    private sealed class SignalingTimeProvider : TestTimeProvider
+    {
+        private readonly SemaphoreSlim _timerCreated = new(0);
 
-                Assert.InRange(delayOne.Elapsed, TimeSpan.FromMilliseconds(75), TimeSpan.FromMilliseconds(125));
-                Assert.InRange(delayTwo.Elapsed, TimeSpan.FromMilliseconds(175), TimeSpan.FromMilliseconds(225));
-                Assert.InRange(delayThree.Elapsed, TimeSpan.FromMilliseconds(275), TimeSpan.FromMilliseconds(325));
-            });
+        public SignalingTimeProvider(DateTimeOffset initialTime) : base(initialTime)
+        {
+        }
+
+        public Task WaitForTimerAsync() => _timerCreated.WaitAsync();
+
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            _timerCreated.Release();
+            return timer;
+        }
     }
 }
