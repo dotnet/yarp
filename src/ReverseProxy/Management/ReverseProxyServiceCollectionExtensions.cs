@@ -143,8 +143,8 @@ public static class ReverseProxyServiceCollectionExtensions
 
     /// <summary>
     /// Provides a callback to customize <see cref="SocketsHttpHandler"/> settings used for proxying requests.
-    /// This will be called each time a cluster is added or changed. Cluster settings are applied to the handler before
-    /// the callback. Custom data can be provided in the cluster metadata.
+    /// This will be called each time a cluster is added, or when its HTTP client config or metadata changes.
+    /// Cluster settings are applied to the handler before the callback. Custom data can be provided in the cluster metadata.
     /// </summary>
     public static IReverseProxyBuilder ConfigureHttpClient(this IReverseProxyBuilder builder, Action<ForwarderHttpClientContext, SocketsHttpHandler> configure)
     {
